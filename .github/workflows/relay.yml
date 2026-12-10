@@ -9,6 +9,9 @@ on:
       shard:
         description: "which of the 6 hash shards this batch owns"
         default: "5"
+      minutes:
+        description: "how long each runner works before rotating IP"
+        default: "324"
 
 concurrency:
   group: relay-${{ inputs.shard }}
@@ -35,4 +38,5 @@ jobs:
           SUB_R: ${{ matrix.sub }}
           SUBS: ${{ inputs.subs }}
           SHARD_N: ${{ inputs.shard }}
+          RELAY_MINUTES: ${{ inputs.minutes }}
         run: python -u relay.py

@@ -31,7 +31,8 @@ SUB_R = int(os.environ.get("SUB_R", "0"))
 WORKERS = 8
 CHUNK = 25_000_000
 STATE_PATH = "/tmp/pb_state.json"
-DEADLINE = time.time() + 5.4 * 3600
+RELAY_MIN = float(os.environ.get("RELAY_MINUTES", "324"))
+DEADLINE = time.time() + RELAY_MIN * 60
 MIME = {"mp4": "video/mp4", "mkv": "video/x-matroska", "mov": "video/quicktime"}
 
 _lock = threading.Lock()
