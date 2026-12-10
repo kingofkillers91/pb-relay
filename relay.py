@@ -25,7 +25,7 @@ NTFY = "https://ntfy.sh/" + os.environ["NTFY_TOPIC"]
 CSV_URL = "https://pixeldrain.com/api/file/TDV4DgRZ?download"
 API_HOST = "dash.bunkr.cr"
 UA = "Mozilla/5.0 (X11; Linux x86_64) Chrome/131"
-SHARD_N, SHARD_M = 5, 6
+SHARD_N, SHARD_M = int(os.environ.get("SHARD_N", "5")), 6
 SUBS = int(os.environ.get("SUBS", "6"))
 SUB_R = int(os.environ.get("SUB_R", "0"))
 WORKERS = 8
@@ -369,4 +369,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if SUB_R >= SUBS:
+        raise SystemExit(0)
     main()

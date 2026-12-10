@@ -6,6 +6,9 @@ on:
       subs:
         description: "sub-shard count"
         default: "6"
+      shard:
+        description: "which of the 6 hash shards this batch owns"
+        default: "5"
 
 concurrency:
   group: relay
@@ -17,9 +20,9 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 18
       matrix:
-        sub: [0, 1, 2, 3, 4, 5]
+        sub: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,4 +34,5 @@ jobs:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           SUB_R: ${{ matrix.sub }}
           SUBS: ${{ inputs.subs }}
+          SHARD_N: ${{ inputs.shard }}
         run: python -u relay.py
