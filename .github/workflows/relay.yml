@@ -1,0 +1,34 @@
+name: relay
+
+on:
+  workflow_dispatch:
+    inputs:
+      subs:
+        description: "sub-shard count"
+        default: "6"
+
+concurrency:
+  group: relay
+  cancel-in-progress: false
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        sub: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet requests
+      - env:
+          BUNKR_TOKEN: ${{ secrets.BUNKR_TOKEN }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          SUB_R: ${{ matrix.sub }}
+          SUBS: ${{ inputs.subs }}
+        run: python -u relay.py
