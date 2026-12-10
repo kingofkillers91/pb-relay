@@ -19,6 +19,7 @@ concurrency:
 
 jobs:
   relay:
+    name: relay shard ${{ inputs.shard }} job ${{ matrix.sub }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
