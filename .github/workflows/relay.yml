@@ -11,7 +11,7 @@ on:
         default: "5"
 
 concurrency:
-  group: relay
+  group: relay-${{ inputs.shard }}
   cancel-in-progress: false
 
 jobs:
