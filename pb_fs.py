@@ -47,6 +47,9 @@ CHUNK = 1 << 20
 # staging dir: /tmp is tmpfs on the Pi, so a 5 GB file there would eat RAM
 STAGE = os.environ.get("PB_STAGE", "/tmp")
 GB_SLACK = 2_000_000_000
+# locked files only stream through pixeldrain.com, which the Pi cannot reach:
+# let those hosts skip them instead of failing the key
+NO_ZIP = os.environ.get("PB_NO_ZIP") == "1"
 
 
 def log(msg):
@@ -414,6 +417,14 @@ def main():
             log(f"{key} fetched in {time.time() - t0:.0f}s, uploading")
             url = upload_path(tmp, name, size)
         except Exception as exc:
+            msg = str(exc)
+            if NO_ZIP and ("mirror http 403" in msg or "mirror http 404" in msg):
+                log(f"{key} is locked (mirror {msg[-3:]}), leaving it to a host that can reach pixeldrain.com")
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                continue
             log(f"{key} mirror fetch failed ({exc}); trying the zip route")
             try:
                 fetch_zip_to_disk(key, pad, size, tmp)
