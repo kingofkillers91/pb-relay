@@ -23,6 +23,7 @@ import requests
 TOKEN = os.environ["BUNKR_TOKEN"]
 NTFY = "https://ntfy.sh/" + os.environ["NTFY_TOPIC"]
 CSV_URL = "https://pixeldrain.com/api/file/TDV4DgRZ?download"
+DONE_URL = "https://raw.githubusercontent.com/kingofkillers91/pb-relay/main/done.txt"
 API_HOST = "dash.bunkr.cr"
 UA = "Mozilla/5.0 (X11; Linux x86_64) Chrome/131"
 SHARD_N, SHARD_M = int(os.environ.get("SHARD_N", "5")), 6
@@ -292,6 +293,18 @@ def done_from_ntfy():
         return set()
 
 
+def done_from_url():
+    """Authoritative done list published by the Pi's merge job (done.txt)."""
+    try:
+        r = requests.get(DONE_URL, timeout=30)
+        if r.ok:
+            return {ln.strip() for ln in r.text.splitlines() if ln.strip()}
+        log(f"done.txt http {r.status_code}")
+    except Exception as exc:
+        log(f"done.txt read failed: {exc}")
+    return set()
+
+
 def main():
     csv_bytes = requests.get(CSV_URL, timeout=120).content
     rows = list(csv.DictReader(io.StringIO(csv_bytes.decode("utf-8", "ignore"))))
@@ -305,8 +318,8 @@ def main():
     state = {}
     if os.path.exists(STATE_PATH):
         state = json.load(open(STATE_PATH))
-    seen = done_from_ntfy()
-    log(f"{len(seen)} files already reported on the topic")
+    seen = done_from_ntfy() | done_from_url()
+    log(f"{len(seen)} files already done (ntfy + done.txt)")
     work = [k for k in sorted(jobs, key=lambda k: jobs[k]["size"])
             if k not in state and k not in seen and sum(k.encode()) % SHARD_M == SHARD_N
             and (sum(k.encode()) // SHARD_M) % SUBS == SUB_R]
