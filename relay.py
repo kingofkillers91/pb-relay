@@ -24,6 +24,7 @@ TOKEN = os.environ["BUNKR_TOKEN"]
 NTFY = "https://ntfy.sh/" + os.environ["NTFY_TOPIC"]
 CSV_URL = "https://pixeldrain.com/api/file/TDV4DgRZ?download"
 DONE_URL = "https://raw.githubusercontent.com/kingofkillers91/pb-relay/main/done.txt"
+QUARANTINE_URL = "https://raw.githubusercontent.com/kingofkillers91/pb-relay/main/quarantine.txt"
 API_HOST = "dash.bunkr.cr"
 UA = "Mozilla/5.0 (X11; Linux x86_64) Chrome/131"
 SHARD_N, SHARD_M = int(os.environ.get("SHARD_N", "5")), 6
@@ -305,6 +306,18 @@ def done_from_url():
     return set()
 
 
+def quarantined_from_url():
+    """Keys whose source stream keeps failing to decompress; retrying wastes egress."""
+    try:
+        r = requests.get(QUARANTINE_URL + f"?cb={int(time.time())}", timeout=30)
+        if r.ok:
+            return {ln.strip() for ln in r.text.splitlines() if ln.strip()}
+        log(f"quarantine.txt http {r.status_code}")
+    except Exception as exc:
+        log(f"quarantine.txt read failed: {exc}")
+    return set()
+
+
 def main():
     csv_bytes = requests.get(CSV_URL, timeout=120).content
     rows = list(csv.DictReader(io.StringIO(csv_bytes.decode("utf-8", "ignore"))))
@@ -319,9 +332,11 @@ def main():
     if os.path.exists(STATE_PATH):
         state = json.load(open(STATE_PATH))
     seen = done_from_ntfy() | done_from_url()
-    log(f"{len(seen)} files already done (ntfy + done.txt)")
+    quar = quarantined_from_url()
+    log(f"{len(seen)} files already done (ntfy + done.txt), {len(quar)} quarantined")
     work = [k for k in sorted(jobs, key=lambda k: jobs[k]["size"])
-            if k not in state and k not in seen and sum(k.encode()) % SHARD_M == SHARD_N
+            if k not in state and k not in seen and k not in quar
+            and sum(k.encode()) % SHARD_M == SHARD_N
             and (sum(k.encode()) // SHARD_M) % SUBS == SUB_R]
     log(f"shard {SHARD_N}/{SHARD_M} sub {SUB_R}/{SUBS}: {len(work)} files to do, {WORKERS} workers")
 
