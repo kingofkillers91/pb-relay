@@ -224,7 +224,8 @@ def upload_zip(node, key, pad, name, size, mime):
     if r.status_code != 200:
         raise Transient(f"zip HTTP {r.status_code}")
     it = r.iter_content(1 << 20)
-    hdr = next(it)[:30]
+    first = next(it)
+    hdr = first[:30]
     if hdr[:4] == b"PK\x05\x06":
         raise Transient("empty zip (concurrency cap)")
     if hdr[:4] != b"PK\x03\x04":
@@ -236,7 +237,17 @@ def upload_zip(node, key, pad, name, size, mime):
     dec = zlib.decompressobj(-15) if method == 8 else None
     idx = produced = 0
     buf = b""
-    for raw in it:
+
+    def entry_chunks():
+        # The first read carries the zip header AND the start of the entry data;
+        # dropping its tail truncates the deflate stream and every file dies with
+        # "invalid block type" before a single byte is inflated.
+        rest = first[30:]
+        if rest:
+            yield rest
+        yield from it
+
+    for raw in entry_chunks():
         if skip:
             cut = min(skip, len(raw))
             raw, skip = raw[cut:], skip - cut
