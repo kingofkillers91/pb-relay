@@ -296,7 +296,7 @@ def done_from_ntfy():
 def done_from_url():
     """Authoritative done list published by the Pi's merge job (done.txt)."""
     try:
-        r = requests.get(DONE_URL, timeout=30)
+        r = requests.get(DONE_URL + f"?cb={int(time.time())}", timeout=30)
         if r.ok:
             return {ln.strip() for ln in r.text.splitlines() if ln.strip()}
         log(f"done.txt http {r.status_code}")
