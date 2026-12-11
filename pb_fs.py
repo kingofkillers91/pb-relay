@@ -222,7 +222,9 @@ def upload(path_reader, name, size):
         try:
             path_reader.t0 = time.time()
             path_reader.n = 0
-            conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=120)
+            # filester can take minutes to acknowledge a 5 GB body; a short read timeout
+            # here aborted healthy uploads
+            conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=420)
             conn.putrequest("POST", parsed.path)
             conn.putheader("Content-Type", f"multipart/form-data; boundary={boundary}")
             conn.putheader("Content-Length", str(total))
@@ -240,6 +242,10 @@ def upload(path_reader, name, size):
 
             resp = conn.getresponse()
             body = resp.read()
+            if resp.status in (408, 500, 502, 503, 504):
+                last = f"http {resp.status}"
+                time.sleep(20)
+                continue
             if resp.status == 429:
                 wait = int(resp.getheader("Retry-After") or 60)
                 log(f"    429, waiting {wait}s")
