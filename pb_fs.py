@@ -132,6 +132,7 @@ def zip_stream(key, pad, size):
 
     def gen():
         # lazily inflate; never hold the whole stream in memory
+        left = skip
         pending = first[30:]
         while True:
             if pending:
@@ -140,10 +141,10 @@ def zip_stream(key, pad, size):
                 raw = next(it, b"")
                 if not raw:
                     return
-            if skip:
-                cut = min(skip, len(raw))
+            if left:
+                cut = min(left, len(raw))
                 raw = raw[cut:]
-                skip -= cut
+                left -= cut
                 if not raw:
                     continue
             yield dec.decompress(raw) if dec else raw
@@ -358,6 +359,9 @@ def upload_path(path, name, size):
         return upload(F(fh), name, size)
 
 def main():
+    if SUB_R >= SUBS:
+        log(f"sub {SUB_R} >= subs {SUBS}, nothing to own")
+        return 0
     log(f"lane {LANE} bucket {IDX}/{MOD} minutes={MINUTES} guest={not TOKEN}")
     jobs = manifest()
     seen = seen_keys()
