@@ -41,7 +41,7 @@ LANE = os.environ.get("LANE", f"fs{SUB_R}.{SHARD_N}/{SHARD_M}")
 MINUTES = int(os.environ.get("MINUTES", "300"))
 DEADLINE = time.time() + MINUTES * 60
 STATE_PATH = os.environ.get("STATE_PATH", "/tmp/pb_fs_state.json")
-MIN_RATE = 250_000          # bytes/s averaged over the first 90 s
+MIN_RATE = 1_000_000        # bytes/s averaged over the first 90 s; slower sources are abandoned
 FILE_BUDGET = 1800          # hard cap per file, seconds
 CHUNK = 1 << 20
 
@@ -131,9 +131,15 @@ def zip_stream(key, pad, size):
     dec = zlib.decompressobj(-15) if method == 8 else None
 
     def gen():
-        rest = first[30:]
-        chunks = ([rest] if rest else []) + list(it)
-        for raw in chunks:
+        # lazily inflate; never hold the whole stream in memory
+        pending = first[30:]
+        while True:
+            if pending:
+                raw, pending = pending, b""
+            else:
+                raw = next(it, b"")
+                if not raw:
+                    return
             if skip:
                 cut = min(skip, len(raw))
                 raw = raw[cut:]
