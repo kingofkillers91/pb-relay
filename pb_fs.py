@@ -379,7 +379,17 @@ def main():
 
     pad = min(jobs, key=lambda k: jobs[k]["size"])
     done_n = 0
+    last_seen = time.time()
     for key in work:
+        # done.txt is republished every few minutes; re-read it so this lane
+        # stops picking files another lane finished while it was uploading
+        if time.time() - last_seen > 300:
+            fresh = seen_keys()
+            if fresh:
+                seen = fresh
+            last_seen = time.time()
+        if key in seen:
+            continue
         if time.time() > DEADLINE:
             log("time budget reached")
             break
