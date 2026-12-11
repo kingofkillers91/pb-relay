@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Measure what a GitHub runner actually gets: mirror range speed + a POST."""
 import concurrent.futures
+import os
 import json
 import time
 import urllib.request
@@ -27,9 +28,12 @@ def manifest():
     return rows
 
 
+HOST = os.environ.get("PB_PROBE_HOST", "https://cdn.pixeldrain.eu.cc")
+
+
 def one(key, start, end):
     t0 = time.time()
-    req = urllib.request.Request(f"https://cdn.pixeldrain.eu.cc/{key}?download",
+    req = urllib.request.Request(f"{HOST}/{key}?download",
                                  headers={"User-Agent": UA, "Range": f"bytes={start}-{end}"})
     with urllib.request.urlopen(req, timeout=90) as r:
         data = r.read()
@@ -41,7 +45,7 @@ def main():
     rows = manifest()
     print(f"manifest {len(rows)} rows")
     size, name, key = rows[len(rows) // 2]
-    print(f"key {key} size {size/1e9:.2f} GB")
+    print(f"key {key} size {size/1e9:.2f} GB host {HOST}")
     t0 = time.time()
     with concurrent.futures.ThreadPoolExecutor(6) as ex:
         futs = [ex.submit(one, key, i * PER, (i + 1) * PER - 1) for i in range(6)]
