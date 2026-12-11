@@ -1,0 +1,42 @@
+name: relay-fs
+
+on:
+  workflow_dispatch:
+    inputs:
+      subs:
+        description: "lanes per shard"
+        default: "4"
+      shard:
+        description: "which of the 6 hash shards this batch owns"
+        default: "2"
+      minutes:
+        description: "how long each runner works before rotating"
+        default: "300"
+
+concurrency:
+  group: relay-fs-${{ inputs.shard }}
+  cancel-in-progress: false
+
+jobs:
+  relay:
+    name: filester shard ${{ inputs.shard }} sub ${{ matrix.sub }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        sub: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet requests
+      - env:
+          FILESTER_TOKEN: ${{ secrets.FILESTER_TOKEN }}
+          SUB_R: ${{ matrix.sub }}
+          SUBS: ${{ inputs.subs }}
+          SHARD_N: ${{ inputs.shard }}
+          MINUTES: ${{ inputs.minutes }}
+        run: python -u pb_fs.py
