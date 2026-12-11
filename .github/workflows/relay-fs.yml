@@ -12,6 +12,9 @@ on:
       minutes:
         description: "how long each runner works before rotating"
         default: "300"
+      shard_m:
+        description: "total hash shards across all repos"
+        default: "12"
 
 concurrency:
   group: relay-fs-${{ inputs.shard }}
@@ -39,6 +42,7 @@ jobs:
           FILESTER_TOKEN: ${{ secrets.FILESTER_TOKEN }}
           SUBS: ${{ inputs.subs }}
           SHARD_N: ${{ inputs.shard }}
+          SHARD_M: ${{ inputs.shard_m }}
           MINUTES: ${{ inputs.minutes }}
         run: |
           export PB_STAGE=/mnt/pbstage
