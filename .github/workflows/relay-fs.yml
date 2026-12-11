@@ -5,7 +5,7 @@ on:
     inputs:
       subs:
         description: "lanes per shard"
-        default: "12"
+        default: "24"
       shard:
         description: "which of the 6 hash shards this batch owns"
         default: "2"
@@ -33,7 +33,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install --quiet requests
-      # three workers per runner: filester ingest is the long pole, so keep three
+      # six workers per runner: filester ingest is the long pole, so keep six
       # files in flight on every VM
       - env:
           FILESTER_TOKEN: ${{ secrets.FILESTER_TOKEN }}
@@ -46,4 +46,7 @@ jobs:
           SUB_R=${{ matrix.sub }} python -u pb_fs.py &
           SUB_R=$(( ${{ matrix.sub }} + 4 )) python -u pb_fs.py &
           SUB_R=$(( ${{ matrix.sub }} + 8 )) python -u pb_fs.py &
+          SUB_R=$(( ${{ matrix.sub }} + 12 )) python -u pb_fs.py &
+          SUB_R=$(( ${{ matrix.sub }} + 16 )) python -u pb_fs.py &
+          SUB_R=$(( ${{ matrix.sub }} + 20 )) python -u pb_fs.py &
           wait
