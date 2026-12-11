@@ -269,6 +269,94 @@ def upload(path_reader, name, size):
     raise RuntimeError(f"filester upload failed ({last})")
 
 
+
+def _range_worker(key, start, end, path, results, idx):
+    tries = 3
+    for attempt in range(1, tries + 1):
+        try:
+            r = requests.get(f"https://cdn.pixeldrain.eu.cc/{key}?download", stream=True,
+                             headers={"User-Agent": UA, "Range": f"bytes={start}-{end}"},
+                             timeout=(20, 120), allow_redirects=True)
+            if r.status_code not in (200, 206):
+                raise RuntimeError(f"mirror http {r.status_code}")
+            with open(path, "r+b") as fh:
+                fh.seek(start)
+                got = 0
+                for chunk in r.iter_content(CHUNK):
+                    fh.write(chunk)
+                    got += len(chunk)
+            r.close()
+            want = end - start + 1
+            if got != want:
+                raise RuntimeError(f"short range {got}/{want}")
+            results[idx] = True
+            return
+        except Exception as exc:
+            if attempt == tries:
+                results[idx] = f"{exc}"
+                return
+            time.sleep(4 * attempt)
+
+
+def fetch_parallel(key, size, path, conns=6):
+    """Download with parallel range requests so the POST stays under the timeout."""
+    import threading
+    step = size // conns + 1
+    bounds = []
+    for i in range(conns):
+        start = i * step
+        end = min(size - 1, start + step - 1)
+        if start > end:
+            break
+        bounds.append((start, end))
+    with open(path, "wb") as fh:
+        fh.truncate(size)
+    results = [None] * len(bounds)
+    threads = []
+    for i, (a, b) in enumerate(bounds):
+        t = threading.Thread(target=_range_worker, args=(key, a, b, path, results, i), daemon=True)
+        t.start()
+        threads.append(t)
+    for t in threads:
+        t.join()
+    bad = [r for r in results if r is not True]
+    if bad:
+        raise RuntimeError(f"ranges failed: {bad[0]}")
+    if os.path.getsize(path) != size:
+        raise RuntimeError("size mismatch after download")
+
+
+def fetch_zip_to_disk(key, pad, size, path):
+    resp, stream = zip_stream(key, pad, size)
+    reader = GuardedReader(resp, stream, "zip")
+    try:
+        with open(path, "wb") as fh:
+            while True:
+                chunk = reader.read(CHUNK)
+                if not chunk:
+                    break
+                fh.write(chunk)
+    finally:
+        resp.close()
+    if os.path.getsize(path) != size:
+        raise RuntimeError(f"size mismatch {os.path.getsize(path)}/{size}")
+
+
+def upload_path(path, name, size):
+    class F:
+        def __init__(self, fh):
+            self.fh = fh
+            self.t0 = time.time()
+            self.n = 0
+
+        def read(self, n=-1):
+            c = self.fh.read(n)
+            self.n += len(c)
+            return c
+
+    with open(path, "rb") as fh:
+        return upload(F(fh), name, size)
+
 def main():
     log(f"lane {LANE} bucket {IDX}/{MOD} minutes={MINUTES} guest={not TOKEN}")
     jobs = manifest()
@@ -296,34 +384,32 @@ def main():
             state[key] = {"status": "too_big"}
             continue
         t0 = time.time()
+        tmp = f"/tmp/pbfs_{key}.part"
+        url = None
         try:
-            resp = mirror_stream(key, size)
-            reader = GuardedReader(resp, resp.iter_content(CHUNK), "mirror")
+            fetch_parallel(key, size, tmp)
+            log(f"{key} fetched in {time.time() - t0:.0f}s, uploading")
+            url = upload_path(tmp, name, size)
+        except Exception as exc:
+            log(f"{key} mirror fetch failed ({exc}); trying the zip route")
             try:
-                url = upload(reader, name, size)
-            finally:
-                resp.close()
-        except SlowSource as exc:
-            log(f"{key} mirror route failed ({exc}), trying zip route")
-            try:
-                resp, stream = zip_stream(key, pad, size)
-                reader = GuardedReader(resp, stream, "zip")
-                try:
-                    url = upload(reader, name, size)
-                finally:
-                    resp.close()
+                fetch_zip_to_disk(key, pad, size, tmp)
+                url = upload_path(tmp, name, size)
             except Exception as exc2:
                 log(f"{key} FAILED: {exc2}")
-                notify(f"FAIL|{SHARD_N}/{SHARD_M}|{key}|error: {str(exc2)[:150]}")
+                notify(f"FAIL|{LANE}|{key}|error: {str(exc2)[:150]}")
                 state[key] = {"status": "failed", "err": str(exc2)[:150]}
                 save_state(state)
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
                 continue
-        except Exception as exc:
-            log(f"{key} FAILED: {exc}")
-            notify(f"FAIL|{SHARD_N}/{SHARD_M}|{key}|error: {str(exc)[:150]}")
-            state[key] = {"status": "failed", "err": str(exc)[:150]}
-            save_state(state)
-            continue
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
         secs = int(time.time() - t0)
         state[key] = {"status": "ok", "url": url, "secs": secs}
