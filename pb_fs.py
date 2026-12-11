@@ -44,6 +44,9 @@ STATE_PATH = os.environ.get("STATE_PATH", "/tmp/pb_fs_state.json")
 MIN_RATE = 1_000_000        # bytes/s averaged over the first 90 s; slower sources are abandoned
 FILE_BUDGET = 1800          # hard cap per file, seconds
 CHUNK = 1 << 20
+# staging dir: /tmp is tmpfs on the Pi, so a 5 GB file there would eat RAM
+STAGE = os.environ.get("PB_STAGE", "/tmp")
+GB_SLACK = 2_000_000_000
 
 
 def log(msg):
@@ -387,8 +390,14 @@ def main():
             log(f"{key} {size / 1e9:.2f} GB exceeds the 10 GB API limit, skipping")
             state[key] = {"status": "too_big"}
             continue
+        import shutil
+        free = shutil.disk_usage(STAGE).free
+        if free < size + 2 * GB_SLACK:
+            log(f"{STAGE}: only {free/1e9:.1f} GB free, need {size/1e9:.1f} GB - stopping this lane")
+            notify(f"HB|{LANE}|stop|disk")
+            break
         t0 = time.time()
-        tmp = f"/tmp/pbfs_{key}.part"
+        tmp = os.path.join(STAGE, f"pbfs_{key}.part")
         url = None
         try:
             fetch_parallel(key, size, tmp)
