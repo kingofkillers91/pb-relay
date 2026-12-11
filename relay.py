@@ -53,25 +53,35 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
+_NODE = {"url": "", "at": 0.0}
+NODE_TTL = 600
+
+
 def node_url():
+    # bunkr's node API answers 520 on roughly one call in three under load and
+    # rate-limits hard when a whole fleet asks per file. The upload node stays
+    # valid for minutes, so cache it and back off instead of hammering.
+    if _NODE["url"] and time.time() - _NODE["at"] < NODE_TTL:
+        return _NODE["url"]
     last = None
-    for _ in range(10):
+    for attempt in range(10):
         try:
             r = requests.get(f"https://{API_HOST}/api/node", timeout=20,
                              headers={"User-Agent": UA, "token": TOKEN})
             url = r.json().get("url")
             if not url:
-                time.sleep(5)
+                time.sleep(min(5 * (attempt + 1), 30))
                 continue
             probe = requests.get(url.replace("/api/upload", "/"), timeout=20)
             if probe.status_code == 502:
                 last = "502"
-                time.sleep(3)
+                time.sleep(min(3 * (attempt + 1), 20))
                 continue
+            _NODE.update(url=url, at=time.time())
             return url
         except Exception as exc:
             last = exc
-            time.sleep(5)
+            time.sleep(min(5 * (attempt + 1), 30))
     raise RuntimeError(f"no upload node ({last})")
 
 
