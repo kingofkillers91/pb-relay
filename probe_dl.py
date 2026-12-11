@@ -14,15 +14,16 @@ def manifest():
     req = urllib.request.Request(CSV, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=60) as r:
         text = r.read().decode("utf-8", "replace")
+    import csv, io
     rows = []
-    for line in text.splitlines()[1:]:
-        parts = line.rsplit(",", 1)
-        if len(parts) != 2:
+    for rec in csv.DictReader(io.StringIO(text)):
+        link = (rec.get("link") or "").rstrip("/").split("/")[-1]
+        try:
+            size = int(rec.get("size") or 0)
+        except ValueError:
             continue
-        name, key = parts
-        size = int(key) if key.strip().isdigit() else 0
-        if size:
-            rows.append((size, name, key.strip()))
+        if size and link:
+            rows.append((size, rec.get("name", ""), link))
     return rows
 
 
