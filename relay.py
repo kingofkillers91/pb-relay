@@ -55,6 +55,7 @@ def log(msg):
 
 _NODE = {"url": "", "at": 0.0}
 NODE_TTL = 600
+MIN_RATE = 400_000  # bytes/s; below this a source is considered stalled
 
 
 def node_url():
@@ -88,11 +89,16 @@ def node_url():
 def pd_chunk(key, start, end, tries=4):
     want = end - start + 1
     for attempt in range(1, tries + 1):
+        _t0 = time.time()
         try:
             r = requests.get(f"https://pixeldrain.com/api/file/{key}?download",
                              headers={"User-Agent": UA, "Range": f"bytes={start}-{end}"},
                              timeout=(20, 300))
             if r.status_code in (200, 206):
+                dt = time.time() - _t0
+                if dt > 30 and len(r.content) / dt < MIN_RATE:
+                    # a trickling source keeps a worker busy for hours; retry instead
+                    raise Transient(f"slow source {len(r.content) / dt / 1e6:.2f} MB/s")
                 if len(r.content) == want:
                     return r.content
                 raise Transient(f"short read {len(r.content)}/{want}")
@@ -257,7 +263,11 @@ def upload_zip(node, key, pad, name, size, mime):
             yield rest
         yield from it
 
+    _z0 = time.time()
     for raw in entry_chunks():
+        el = time.time() - _z0
+        if produced and el > 120 and produced / el < MIN_RATE:
+            raise Transient(f"zip source too slow ({produced / el / 1e6:.2f} MB/s)")
         if skip:
             cut = min(skip, len(raw))
             raw, skip = raw[cut:], skip - cut
