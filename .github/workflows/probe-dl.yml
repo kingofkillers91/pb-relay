@@ -2,6 +2,10 @@ name: probe-dl
 
 on:
   workflow_dispatch:
+    inputs:
+      host:
+        description: "source host base url"
+        default: "https://cdn.pixeldrain.eu.cc"
 
 jobs:
   probe:
@@ -9,4 +13,6 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: python3 -u probe_dl.py
+      - env:
+          PB_PROBE_HOST: ${{ inputs.host }}
+        run: python3 -u probe_dl.py
