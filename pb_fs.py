@@ -47,6 +47,7 @@ CHUNK = 1 << 20
 # staging dir: /tmp is tmpfs on the Pi, so a 5 GB file there would eat RAM
 STAGE = os.environ.get("PB_STAGE", "/tmp")
 GB_SLACK = 2_000_000_000
+PROGRESS = {"bytes": 0}
 RANGE_BUDGET = 5400         # pixeldrain caps 1-2 MB/s per source IP, so an 850 MB range can take 45-80 min
 # locked files only stream through pixeldrain.com, which the Pi cannot reach:
 # let those hosts skip them instead of failing the key
@@ -294,6 +295,7 @@ def _range_worker(key, start, end, path, results, idx):
                 for chunk in r.iter_content(CHUNK):
                     fh.write(chunk)
                     got += len(chunk)
+                    PROGRESS["bytes"] += len(chunk)
                     if time.time() > deadline:
                         raise RuntimeError(f"range stalled at {got/1e6:.0f} MB")
             r.close()
@@ -309,7 +311,8 @@ def _range_worker(key, start, end, path, results, idx):
             time.sleep(4 * attempt)
 
 
-def fetch_parallel(key, size, path, conns=6):
+def fetch_parallel(key, size, path, conns=None):
+    conns = conns or int(os.environ.get("PB_CONNS", "2"))
     """Download with parallel range requests so the POST stays under the timeout."""
     import threading
     step = size // conns + 1
@@ -388,6 +391,18 @@ def main():
 
     pad = min(jobs, key=lambda k: jobs[k]["size"])
     done_n = 0
+    import threading
+
+    def _beat():
+        last_t, last_b = time.time(), 0
+        while True:
+            time.sleep(300)
+            b = PROGRESS["bytes"]
+            rate = (b - last_b) / max(time.time() - last_t, 1) / 1e6
+            last_t, last_b = time.time(), b
+            notify(f"HB|{LANE}|{done_n}|{rate:.1f}")
+
+    threading.Thread(target=_beat, daemon=True).start()
     last_seen = time.time()
     for key in work:
         # done.txt is republished every few minutes; re-read it so this lane
