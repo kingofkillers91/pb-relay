@@ -42,12 +42,12 @@ MINUTES = int(os.environ.get("MINUTES", "300"))
 DEADLINE = time.time() + MINUTES * 60
 STATE_PATH = os.environ.get("STATE_PATH", "/tmp/pb_fs_state.json")
 MIN_RATE = 120_000        # bytes/s averaged over the first 90 s; slower sources are abandoned
-FILE_BUDGET = 1800          # hard cap per file, seconds
+FILE_BUDGET = 5400          # hard cap per file, seconds (5 GB needs 83 min at the 1 MB/s source cap)
 CHUNK = 1 << 20
 # staging dir: /tmp is tmpfs on the Pi, so a 5 GB file there would eat RAM
 STAGE = os.environ.get("PB_STAGE", "/tmp")
 GB_SLACK = 2_000_000_000
-RANGE_BUDGET = 3600         # pixeldrain caps ~2 MB/s per source IP, so a 850 MB range can take 40 min
+RANGE_BUDGET = 5400         # pixeldrain caps 1-2 MB/s per source IP, so an 850 MB range can take 45-80 min
 # locked files only stream through pixeldrain.com, which the Pi cannot reach:
 # let those hosts skip them instead of failing the key
 NO_ZIP = os.environ.get("PB_NO_ZIP") == "1"
@@ -232,7 +232,7 @@ def upload(path_reader, name, size):
             path_reader.n = 0
             # filester can take minutes to acknowledge a 5 GB body; a short read timeout
             # here aborted healthy uploads
-            conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=420)
+            conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=900)
             conn.putrequest("POST", parsed.path)
             conn.putheader("Content-Type", f"multipart/form-data; boundary={boundary}")
             conn.putheader("Content-Length", str(total))
