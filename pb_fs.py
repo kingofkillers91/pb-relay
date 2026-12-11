@@ -47,6 +47,7 @@ CHUNK = 1 << 20
 # staging dir: /tmp is tmpfs on the Pi, so a 5 GB file there would eat RAM
 STAGE = os.environ.get("PB_STAGE", "/tmp")
 GB_SLACK = 2_000_000_000
+RANGE_BUDGET = 300          # seconds a single range may take before it is abandoned
 # locked files only stream through pixeldrain.com, which the Pi cannot reach:
 # let those hosts skip them instead of failing the key
 NO_ZIP = os.environ.get("PB_NO_ZIP") == "1"
@@ -286,12 +287,15 @@ def _range_worker(key, start, end, path, results, idx):
                              timeout=(20, 120), allow_redirects=True)
             if r.status_code not in (200, 206):
                 raise RuntimeError(f"mirror http {r.status_code}")
+            deadline = time.time() + RANGE_BUDGET
             with open(path, "r+b") as fh:
                 fh.seek(start)
                 got = 0
                 for chunk in r.iter_content(CHUNK):
                     fh.write(chunk)
                     got += len(chunk)
+                    if time.time() > deadline:
+                        raise RuntimeError(f"range stalled at {got/1e6:.0f} MB")
             r.close()
             want = end - start + 1
             if got != want:
@@ -324,9 +328,11 @@ def fetch_parallel(key, size, path, conns=6):
         t = threading.Thread(target=_range_worker, args=(key, a, b, path, results, i), daemon=True)
         t.start()
         threads.append(t)
-    for t in threads:
-        t.join()
+    for th in threads:
+        th.join(timeout=RANGE_BUDGET + 60)
     bad = [r for r in results if r is not True]
+    if any(th.is_alive() for th in threads):
+        bad.append("range thread still running after the budget")
     if bad:
         raise RuntimeError(f"ranges failed: {bad[0]}")
     if os.path.getsize(path) != size:
