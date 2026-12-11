@@ -41,13 +41,13 @@ LANE = os.environ.get("LANE", f"fs{SUB_R}.{SHARD_N}/{SHARD_M}")
 MINUTES = int(os.environ.get("MINUTES", "300"))
 DEADLINE = time.time() + MINUTES * 60
 STATE_PATH = os.environ.get("STATE_PATH", "/tmp/pb_fs_state.json")
-MIN_RATE = 1_000_000        # bytes/s averaged over the first 90 s; slower sources are abandoned
+MIN_RATE = 120_000        # bytes/s averaged over the first 90 s; slower sources are abandoned
 FILE_BUDGET = 1800          # hard cap per file, seconds
 CHUNK = 1 << 20
 # staging dir: /tmp is tmpfs on the Pi, so a 5 GB file there would eat RAM
 STAGE = os.environ.get("PB_STAGE", "/tmp")
 GB_SLACK = 2_000_000_000
-RANGE_BUDGET = 300          # seconds a single range may take before it is abandoned
+RANGE_BUDGET = 3600         # pixeldrain caps ~2 MB/s per source IP, so a 850 MB range can take 40 min
 # locked files only stream through pixeldrain.com, which the Pi cannot reach:
 # let those hosts skip them instead of failing the key
 NO_ZIP = os.environ.get("PB_NO_ZIP") == "1"
