@@ -289,17 +289,31 @@ def _range_worker(key, start, end, path, results, idx):
             if r.status_code not in (200, 206):
                 raise RuntimeError(f"mirror http {r.status_code}")
             deadline = time.time() + RANGE_BUDGET
+            want = end - start + 1
+            # a 200 answer means the mirror ignored Range and is sending the whole
+            # file from byte 0, so drop the bytes that belong to another worker
+            skip = start if r.status_code == 200 and start else 0
             with open(path, "r+b") as fh:
                 fh.seek(start)
                 got = 0
                 for chunk in r.iter_content(CHUNK):
-                    fh.write(chunk)
-                    got += len(chunk)
-                    PROGRESS["bytes"] += len(chunk)
+                    if skip:
+                        if len(chunk) <= skip:
+                            skip -= len(chunk)
+                            continue
+                        chunk = chunk[skip:]
+                        skip = 0
+                    take = min(len(chunk), want - got)
+                    if take <= 0:
+                        break
+                    fh.write(chunk[:take])
+                    got += take
+                    PROGRESS["bytes"] += take
+                    if got >= want:
+                        break
                     if time.time() > deadline:
                         raise RuntimeError(f"range stalled at {got/1e6:.0f} MB")
             r.close()
-            want = end - start + 1
             if got != want:
                 raise RuntimeError(f"short range {got}/{want}")
             results[idx] = True
@@ -338,6 +352,8 @@ def fetch_parallel(key, size, path, conns=None):
         bad.append("range thread still running after the budget")
     if bad:
         raise RuntimeError(f"ranges failed: {bad[0]}")
+    if os.path.getsize(path) > size:
+        os.truncate(path, size)
     if os.path.getsize(path) != size:
         raise RuntimeError("size mismatch after download")
 
