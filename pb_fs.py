@@ -293,6 +293,7 @@ def _range_worker(key, start, end, path, results, idx):
             # a 200 answer means the mirror ignored Range and is sending the whole
             # file from byte 0, so drop the bytes that belong to another worker
             skip = start if r.status_code == 200 and start else 0
+            t0 = time.time()
             with open(path, "r+b") as fh:
                 fh.seek(start)
                 got = 0
@@ -311,6 +312,11 @@ def _range_worker(key, start, end, path, results, idx):
                     PROGRESS["bytes"] += take
                     if got >= want:
                         break
+                    el = time.time() - t0
+                    # the mirror hands some connections a throttled node at ~1 MB/s;
+                    # reconnect rather than ride it, the next one is usually full speed
+                    if el > 20 and got / el < 2_000_000:
+                        raise RuntimeError(f"slow node {got/el/1e6:.1f} MB/s")
                     if time.time() > deadline:
                         raise RuntimeError(f"range stalled at {got/1e6:.0f} MB")
             r.close()
