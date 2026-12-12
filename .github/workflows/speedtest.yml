@@ -1,0 +1,47 @@
+name: speedtest
+on:
+  workflow_dispatch:
+    inputs:
+      key:
+        description: "pixeldrain key to pull a slice from"
+        default: "GCbotF5i"
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: download 200 MB slice
+        run: |
+          curl -sL -r 0-209715199 -o /tmp/slice.bin "https://cdn.pixeldrain.eu.cc/${{ inputs.key }}?download"
+          ls -l /tmp/slice.bin
+      - name: upload to filester
+        run: |
+          python3 - <<'PY'
+          import http.client, json, os, time, uuid
+          path = "/tmp/slice.bin"
+          size = os.path.getsize(path)
+          b = uuid.uuid4().hex
+          head = (f"--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"bench.bin\"\r\n"
+                  f"Content-Type: application/octet-stream\r\n\r\n").encode()
+          tail = f"\r\n--{b}--\r\n".encode()
+          conn = http.client.HTTPSConnection("u1.filester.me", timeout=900)
+          conn.putrequest("POST", "/api/v1/upload")
+          conn.putheader("Content-Type", f"multipart/form-data; boundary={b}")
+          conn.putheader("Content-Length", str(len(head) + size + len(tail)))
+          conn.putheader("User-Agent", "bench/1")
+          conn.endheaders()
+          t0 = time.time()
+          conn.send(head)
+          with open(path, "rb") as fh:
+              while True:
+                  c = fh.read(1 << 20)
+                  if not c:
+                      break
+                  conn.send(c)
+          conn.send(tail)
+          r = conn.getresponse()
+          body = r.read()
+          el = time.time() - t0
+          print(f"http={r.status} bytes={size} secs={el:.1f} rate={size/el/1e6:.2f} MB/s")
+          print(body[:200])
+          PY
