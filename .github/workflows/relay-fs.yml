@@ -37,9 +37,12 @@ jobs:
           python-version: "3.12"
       - run: pip install --quiet requests
       # three workers per runner is the measured optimum: filester scales ingest per
-      # source IP, and six streams on one IP halve it (679 -> 379 GB/h)
+      # source IP, and six streams on one IP halve it (679 -> 379 GB/h).
+      # PB_NO_ZIP: locked files fall back to pixeldrain's zip route at ~1 MB/s and eat
+      # a lane for the full 90-minute budget, so skip them and keep lanes on open files
       - env:
           FILESTER_TOKEN: ${{ secrets.FILESTER_TOKEN }}
+          PB_NO_ZIP: "1"
           SUBS: ${{ inputs.subs }}
           SHARD_N: ${{ inputs.shard }}
           SHARD_M: ${{ inputs.shard_m }}
