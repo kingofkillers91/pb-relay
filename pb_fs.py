@@ -397,7 +397,16 @@ def main():
     jobs = manifest()
     seen = seen_keys()
     state = load_state()
-    keys = [k for k in jobs if sum(k.encode()) % MOD == IDX]
+    plan = os.environ.get("PB_PLAN", "").strip()
+    if plan:
+        # fixed chunk from plans/, used for the tail where hash buckets leave most
+        # lanes with an empty or half-empty list while others sit behind 40 GB
+        url = f"https://raw.githubusercontent.com/kingofkillers91/pb-relay/main/plans/{plan}"
+        txt = requests.get(url, timeout=60).text
+        keys = [k for k in (x.strip() for x in txt.split()) if k in jobs]
+        log(f"plan {plan}: {len(keys)} keys, {sum(jobs[k]['size'] for k in keys)/1e9:.0f} GB")
+    else:
+        keys = [k for k in jobs if sum(k.encode()) % MOD == IDX]
     keys.sort(key=lambda k: jobs[k]["size"])
     work = [k for k in keys if k not in seen and state.get(k, {}).get("status") != "ok"]
     log(f"{len(jobs)} files in manifest, shard has {len(keys)}, {len(work)} to do, "

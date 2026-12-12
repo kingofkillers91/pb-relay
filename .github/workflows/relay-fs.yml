@@ -15,6 +15,9 @@ on:
       shard_m:
         description: "total hash shards across all repos"
         default: "12"
+      plan:
+        description: "plans/ prefix; when set each worker takes plans/<prefix>_<shard>_<sub>_<k>.txt"
+        default: ""
 
 concurrency:
   group: relay-fs-${{ inputs.shard }}
@@ -50,7 +53,14 @@ jobs:
         run: |
           export PB_STAGE=/mnt/pbstage
           mkdir -p "$PB_STAGE" 2>/dev/null || export PB_STAGE=/tmp
-          SUB_R=${{ matrix.sub }} python -u pb_fs.py &
-          SUB_R=$(( ${{ matrix.sub }} + 4 )) python -u pb_fs.py &
-          SUB_R=$(( ${{ matrix.sub }} + 8 )) python -u pb_fs.py &
+          P="${{ inputs.plan }}"
+          if [ -n "$P" ]; then
+            PB_PLAN="${P}_${{ inputs.shard }}_${{ matrix.sub }}_0.txt" SUB_R=${{ matrix.sub }} python -u pb_fs.py &
+            PB_PLAN="${P}_${{ inputs.shard }}_${{ matrix.sub }}_1.txt" SUB_R=$(( ${{ matrix.sub }} + 4 )) python -u pb_fs.py &
+            PB_PLAN="${P}_${{ inputs.shard }}_${{ matrix.sub }}_2.txt" SUB_R=$(( ${{ matrix.sub }} + 8 )) python -u pb_fs.py &
+          else
+            SUB_R=${{ matrix.sub }} python -u pb_fs.py &
+            SUB_R=$(( ${{ matrix.sub }} + 4 )) python -u pb_fs.py &
+            SUB_R=$(( ${{ matrix.sub }} + 8 )) python -u pb_fs.py &
+          fi
           wait
