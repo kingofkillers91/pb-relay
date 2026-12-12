@@ -46,6 +46,8 @@ jobs:
       - env:
           FILESTER_TOKEN: ${{ secrets.FILESTER_TOKEN }}
           PB_NO_ZIP: "1"
+          # each pool reads the plans that live in its own repo
+          PB_PLAN_BASE: https://raw.githubusercontent.com/${{ github.repository }}/main/plans
           SUBS: ${{ inputs.subs }}
           SHARD_N: ${{ inputs.shard }}
           SHARD_M: ${{ inputs.shard_m }}

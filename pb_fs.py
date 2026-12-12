@@ -407,7 +407,10 @@ def main():
     if plan:
         # fixed chunk from plans/, used for the tail where hash buckets leave most
         # lanes with an empty or half-empty list while others sit behind 40 GB
-        url = f"https://raw.githubusercontent.com/kingofkillers91/pb-relay/main/plans/{plan}"
+        pbase = os.environ.get(
+            "PB_PLAN_BASE",
+            "https://raw.githubusercontent.com/kingofkillers91/pb-relay/main/plans")
+        url = f"{pbase.rstrip('/')}/{plan}"
         txt = requests.get(url, timeout=60).text
         keys = [k for k in (x.strip() for x in txt.split()) if k in jobs]
         log(f"plan {plan}: {len(keys)} keys, {sum(jobs[k]['size'] for k in keys)/1e9:.0f} GB")
