@@ -25,7 +25,8 @@ import requests
 API = os.environ.get("FILESTER_API", "https://u1.filester.me/api/v1/upload")
 TOKEN = os.environ.get("FILESTER_TOKEN", "").strip()
 NTFY = "https://ntfy.sh/pbmerge-46c424d109c089ea"
-CSV_URL = os.environ.get("PB_CSV_URL", "https://pixeldrain.com/api/file/TDV4DgRZ?download")
+CSV_URL = os.environ.get("PB_CSV_URL",
+                         "https://raw.githubusercontent.com/kingofkillers91/pb-relay-b/main/plans/manifest.csv")
 DONE_URL = "https://raw.githubusercontent.com/kingofkillers91/pb-relay/main/done.txt"
 QUARANTINE_URL = "https://raw.githubusercontent.com/kingofkillers91/pb-relay/main/quarantine.txt"
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
@@ -51,6 +52,14 @@ GB_SLACK = 2_000_000_000
 # 11.77 GB upload intact (its own page reads 10.96 GB). 36 files / 463 GB were parked
 # behind it, so the cap is env-tunable now and defaults to what this library needs.
 MAX_BYTES = int(os.environ.get("PB_MAX_GB", "40")) * 1024 ** 3
+# filester.me hard per-file limit: 11264 MiB. Bigger files are rejected at init
+# (v1 with "request body too large", v2 with 413 too_large) after the whole body
+# is uploaded — never attempt them.
+HOSTER_LIMIT = int(os.environ.get("PB_HOSTER_LIMIT", "11808956928"))
+# v2 chunked upload (wu1.filester.me, guest, parallel streams) for files above this
+V2_MIN = int(os.environ.get("PB_V2_MIN_GB", "1")) * 1000 ** 3
+V2_BASE = os.environ.get("PB_V2_BASE", "https://wu1.filester.me/upload")
+FS_UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Firefox/125.0"}
 PROGRESS = {"bytes": 0}
 RANGE_BUDGET = 5400         # pixeldrain caps 1-2 MB/s per source IP, so an 850 MB range can take 45-80 min
 # locked files only stream through pixeldrain.com, which the Pi cannot reach:
@@ -60,6 +69,83 @@ NO_ZIP = os.environ.get("PB_NO_ZIP") == "1"
 
 def log(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+
+def upload_v2(path, name, size):
+    """filester v2 chunked upload (guest, no token): init -> parallel PUT chunks ->
+    finish. Bypasses the single-request body cap; ~4x faster than upload_path.
+    Returns the filester URL. Raises RuntimeError on unrecoverable failure."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    tls = threading.local()
+
+    def sess():
+        if not hasattr(tls, "s"):
+            tls.s = requests.Session()
+            tls.s.headers.update(FS_UA)
+        return tls.s
+
+    r = sess().post(V2_BASE + "/init",
+                    json={"filename": name, "size": size, "folder": ""}, timeout=30)
+    if r.status_code != 200:
+        raise RuntimeError(f"v2 init http {r.status_code} {r.text[:120]!r}")
+    plan = r.json()
+    uid = str(plan["id"])
+    cs = int(plan["chunk_size"])
+    total = int(plan["total_chunks"])
+    par = max(1, min(int(plan.get("parallel", 3)), 6))
+
+    def put(i):
+        with open(path, "rb") as fh:
+            fh.seek(i * cs)
+            piece = fh.read(min(cs, size - i * cs))
+        last = None
+        for attempt in range(5):
+            try:
+                rr = sess().put(V2_BASE + "/chunk", data=piece, timeout=600,
+                                headers={"X-Upload-Id": uid, "X-Chunk-Index": str(i),
+                                         "Content-Type": "application/octet-stream"})
+                if rr.status_code in (200, 201, 202, 204):
+                    PROGRESS["bytes"] += len(piece)
+                    return
+                last = f"http {rr.status_code} {rr.text[:100]!r}"
+            except Exception as exc:
+                last = f"{type(exc).__name__}: {str(exc)[:100]}"
+            time.sleep(2 * (attempt + 1))
+        raise RuntimeError(f"v2 chunk {i}/{total} failed: {last}")
+
+    with ThreadPoolExecutor(par) as ex:
+        list(ex.map(put, range(total)))
+
+    for rnd in range(3):
+        rr = sess().post(V2_BASE + "/finish", headers={"X-Upload-Id": uid}, timeout=120)
+        if rr.status_code == 200:
+            j = rr.json()
+            url = j.get("url") or j.get("link")
+            if not url:
+                raise RuntimeError(f"v2 finish no url: {rr.text[:150]!r}")
+            return url
+        if rr.status_code == 202:  # server still assembling; poll
+            deadline = time.time() + 1200
+            while time.time() < deadline:
+                time.sleep(2)
+                rr = sess().post(V2_BASE + "/finish", headers={"X-Upload-Id": uid}, timeout=120)
+                if rr.status_code == 200:
+                    j = rr.json()
+                    url = j.get("url") or j.get("link")
+                    if not url:
+                        raise RuntimeError(f"v2 finish no url: {rr.text[:150]!r}")
+                    return url
+                if rr.status_code != 202:
+                    break
+            continue
+        if rr.status_code == 409:  # gaps: re-PUT everything once more
+            log(f"v2 finish 409 (gaps), re-PUT {total} chunks")
+            with ThreadPoolExecutor(par) as ex:
+                list(ex.map(put, range(total)))
+            continue
+        raise RuntimeError(f"v2 finish http {rr.status_code} {rr.text[:150]!r}")
+    raise RuntimeError("v2 finish timed out")
 
 
 def notify(line):
@@ -525,6 +611,14 @@ def main():
             log(f"{key} {size / 1e9:.2f} GB exceeds the {MAX_BYTES / 1e9:.0f} GB cap, skipping")
             state[key] = {"status": "too_big"}
             continue
+        if size > HOSTER_LIMIT:
+            # filester rejects any file over 11264 MiB at init, after the whole body
+            # was uploaded — burning 20+ min per attempt. Park it, never retry.
+            log(f"{key} {size / 1e9:.2f} GB exceeds the filester per-file limit; parking")
+            notify(f"SKIP|{LANE}|{key}|too_big_hoster")
+            state[key] = {"status": "too_big_hoster"}
+            save_state(state)
+            continue
         import shutil
         free = shutil.disk_usage(STAGE).free
         # the zip route streams straight into the upload, so a full disk no longer
@@ -538,7 +632,14 @@ def main():
                 raise SlowSource(f"disk tight ({free/1e9:.1f} GB free)")
             fetch_parallel(key, size, tmp)
             log(f"{key} fetched in {time.time() - t0:.0f}s, uploading")
-            url = upload_path(tmp, name, size)
+            if size > V2_MIN:
+                try:
+                    url = upload_v2(tmp, name, size)
+                except Exception as exc:
+                    log(f"{key} v2 upload failed ({str(exc)[:120]}); falling back to v1")
+                    url = upload_path(tmp, name, size)
+            else:
+                url = upload_path(tmp, name, size)
         except Exception as exc:
             msg = str(exc)
             locked_src = NO_ZIP and ("mirror http 403" in msg or "mirror http 404" in msg)
