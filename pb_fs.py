@@ -38,8 +38,8 @@ SUB_R = int(os.environ.get("SUB_R", "0"))
 MOD = SHARD_M * SUBS
 IDX = (SUB_R * SHARD_M + SHARD_N) % MOD
 LANE = os.environ.get("LANE", f"fs{SUB_R}.{SHARD_N}/{SHARD_M}")
-MINUTES = int(os.environ.get("MINUTES", "300"))
-DEADLINE = time.time() + MINUTES * 60
+MINUTES = int(os.environ.get("MINUTES", "300"))  # 0 = run until the bucket is empty
+DEADLINE = time.time() + (MINUTES if MINUTES > 0 else 7 * 24 * 60) * 60
 STATE_PATH = os.environ.get("STATE_PATH", "/tmp/pb_fs_state.json")
 MIN_RATE = 120_000        # bytes/s averaged over the first 90 s; slower sources are abandoned
 FILE_BUDGET = 5400          # hard cap per file, seconds (5 GB needs 83 min at the 1 MB/s source cap)
@@ -47,6 +47,10 @@ CHUNK = 1 << 20
 # staging dir: /tmp is tmpfs on the Pi, so a 5 GB file there would eat RAM
 STAGE = os.environ.get("PB_STAGE", "/tmp")
 GB_SLACK = 2_000_000_000
+# The old 10 GiB guard was a guess, not a measured limit: filester served back an
+# 11.77 GB upload intact (its own page reads 10.96 GB). 36 files / 463 GB were parked
+# behind it, so the cap is env-tunable now and defaults to what this library needs.
+MAX_BYTES = int(os.environ.get("PB_MAX_GB", "40")) * 1024 ** 3
 PROGRESS = {"bytes": 0}
 RANGE_BUDGET = 5400         # pixeldrain caps 1-2 MB/s per source IP, so an 850 MB range can take 45-80 min
 # locked files only stream through pixeldrain.com, which the Pi cannot reach:
@@ -206,8 +210,12 @@ class GuardedReader:
         return chunk
 
 
-def upload(path_reader, name, size):
+def upload(opener, name, size):
     """Stream a multipart body with an explicit Content-Length.
+
+    `opener` is a zero-arg callable returning a fresh file-like reader for each
+    attempt, so a retry can re-open a network stream instead of rewinding a
+    half-consumed one.
 
     requests turns a generator body into chunked encoding, which filester
     rejects with 400, so the POST is written by hand over http.client.
@@ -228,9 +236,9 @@ def upload(path_reader, name, size):
     last = None
     for attempt in range(1, 4):
         conn = None
+        path_reader = None
         try:
-            path_reader.t0 = time.time()
-            path_reader.n = 0
+            path_reader = opener()
             # filester can take minutes to acknowledge a 5 GB body; a short read timeout
             # here aborted healthy uploads
             conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=900)
@@ -394,16 +402,65 @@ def upload_path(path, name, size):
     class F:
         def __init__(self, fh):
             self.fh = fh
-            self.t0 = time.time()
-            self.n = 0
 
         def read(self, n=-1):
-            c = self.fh.read(n)
-            self.n += len(c)
-            return c
+            return self.fh.read(n)
 
-    with open(path, "rb") as fh:
-        return upload(F(fh), name, size)
+        def close(self):
+            self.fh.close()
+
+    return upload(lambda: F(open(path, "rb")), name, size)
+
+
+class ExactReader:
+    """Pass through exactly `size` bytes and fail loudly if the source is short.
+
+    A short body would leave the multipart Content-Length unsatisfied, which the
+    server answers with a broken pipe minutes later; raising here turns that into
+    a fast retry on the next attempt.
+    """
+
+    def __init__(self, reader, size, label):
+        self.reader = reader
+        self.size = size
+        self.label = label
+        self.n = 0
+
+    def read(self, n=CHUNK):
+        if self.n >= self.size:
+            return b""
+        chunk = self.reader.read(n)
+        if not chunk:
+            raise SlowSource(f"{self.label} ended at {self.n}/{self.size} bytes")
+        if self.n + len(chunk) > self.size:
+            chunk = chunk[: self.size - self.n]
+        self.n += len(chunk)
+        return chunk
+
+    def close(self):
+        closer = getattr(self.reader, "close", None)
+        if closer:
+            closer()
+        resp = getattr(self.reader, "resp", None)
+        if resp is not None:
+            resp.close()
+
+
+def upload_zip(key, pad, size, name):
+    """Stream the zip route straight into the multipart POST: no disk, no staging."""
+    holder = {}
+
+    def opener():
+        resp, stream = zip_stream(key, pad, size)
+        holder["resp"] = resp
+        return ExactReader(GuardedReader(resp, stream, "zip"), size, "zip")
+
+    try:
+        return upload(opener, name, size)
+    finally:
+        resp = holder.get("resp")
+        if resp is not None:
+            resp.close()
 
 def main():
     if SUB_R >= SUBS:
@@ -464,45 +521,46 @@ def main():
         meta = jobs[key]
         name = re.sub(r'["\r\n]', "_", meta["name"])
         size = meta["size"]
-        if size > 10 * 1024 ** 3:
-            log(f"{key} {size / 1e9:.2f} GB exceeds the 10 GB API limit, skipping")
+        if size > MAX_BYTES:
+            log(f"{key} {size / 1e9:.2f} GB exceeds the {MAX_BYTES / 1e9:.0f} GB cap, skipping")
             state[key] = {"status": "too_big"}
             continue
         import shutil
         free = shutil.disk_usage(STAGE).free
-        if free < size + 2 * GB_SLACK:
-            log(f"{STAGE}: only {free/1e9:.1f} GB free, need {size/1e9:.1f} GB - stopping this lane")
-            notify(f"HB|{LANE}|stop|disk")
-            break
+        # the zip route streams straight into the upload, so a full disk no longer
+        # parks the lane: it just means skip the staged (mirror) path for this file
+        disk_ok = free >= size + GB_SLACK
         t0 = time.time()
         tmp = os.path.join(STAGE, f"pbfs_{key}.part")
         url = None
         try:
+            if not disk_ok:
+                raise SlowSource(f"disk tight ({free/1e9:.1f} GB free)")
             fetch_parallel(key, size, tmp)
             log(f"{key} fetched in {time.time() - t0:.0f}s, uploading")
             url = upload_path(tmp, name, size)
         except Exception as exc:
             msg = str(exc)
-            if NO_ZIP and ("mirror http 403" in msg or "mirror http 404" in msg):
-                log(f"{key} is locked (mirror {msg[-3:]}), leaving it to a host that can reach pixeldrain.com")
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
-                continue
-            log(f"{key} mirror fetch failed ({exc}); trying the zip route")
+            locked_src = NO_ZIP and ("mirror http 403" in msg or "mirror http 404" in msg)
+            if locked_src:
+                # hotlink-limited files still stream through the zip route: the mirror
+                # 403s but pixeldrain.com/api/file/<key>,<pad> returns 200
+                log(f"{key} is locked on the mirror ({msg[-3:]}); streaming the zip route")
+            elif "disk tight" in msg:
+                log(f"{key} {STAGE} full; streaming the zip route with no staging")
+            else:
+                log(f"{key} mirror fetch failed ({exc}); streaming the zip route")
             try:
-                fetch_zip_to_disk(key, pad, size, tmp)
-                url = upload_path(tmp, name, size)
+                url = upload_zip(key, pad, size, name)
             except Exception as exc2:
-                log(f"{key} FAILED: {exc2}")
-                notify(f"FAIL|{LANE}|{key}|error: {str(exc2)[:150]}")
-                state[key] = {"status": "failed", "err": str(exc2)[:150]}
-                save_state(state)
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
+                if locked_src:
+                    log(f"{key} locked both ways ({exc2}); needs a captcha")
+                    notify(f"LOCK|{LANE}|{key}")
+                else:
+                    log(f"{key} FAILED: {exc2}")
+                    notify(f"FAIL|{LANE}|{key}|error: {str(exc2)[:150]}")
+                    state[key] = {"status": "failed", "err": str(exc2)[:150]}
+                    save_state(state)
                 continue
         finally:
             try:
