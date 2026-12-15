@@ -18,6 +18,9 @@ on:
       plan:
         description: "plans/ prefix; when set each worker takes plans/<prefix>_<shard>_<sub>_<k>.txt"
         default: ""
+      nozip:
+        description: "1 = skip locked files (default); 0 = allow pixeldrain zip route"
+        default: "1"
 
 concurrency:
   group: relay-fs-${{ inputs.shard }}
@@ -45,7 +48,7 @@ jobs:
       # a lane for the full 90-minute budget, so skip them and keep lanes on open files
       - env:
           FILESTER_TOKEN: ${{ secrets.FILESTER_TOKEN }}
-          PB_NO_ZIP: "1"
+          PB_NO_ZIP: ${{ inputs.nozip }}
           # each pool reads the plans that live in its own repo
           PB_PLAN_BASE: https://raw.githubusercontent.com/${{ github.repository }}/main/plans
           SUBS: ${{ inputs.subs }}
