@@ -1,0 +1,15 @@
+name: ziptest
+on: workflow_dispatch
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: single stream
+        run: curl -s -o /dev/null --max-time 20 -w 'single: %{http_code} %{size_download} %{speed_download}\n' 'https://pixeldrain.com/api/file/sSjmkmMW,AMTGPqxj'
+      - name: three parallel streams
+        run: |
+          for k in sSjmkmMW n6D2dE1n wCVkKsA6; do
+            curl -s -o /dev/null --max-time 20 -w "$k: %{http_code} %{size_download} %{speed_download}\n" "https://pixeldrain.com/api/file/$k,AMTGPqxj" &
+          done
+          wait
