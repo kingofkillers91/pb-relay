@@ -31,8 +31,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -x
-          mkdir -p /mnt/pbstage/split_$KEY "$HOME/.hermes/secrets"
-          export PBS_STAGE=/mnt/pbstage/split_$KEY
+          mkdir -p /tmp/pbstage/split_$KEY "$HOME/.hermes/secrets"
+          export PBS_STAGE=/tmp/pbstage/split_$KEY
           export PBS_MAP=/tmp/map.json
           export PBS_EVENTS=/tmp/events.log
           export PBS_PLAN=/tmp/plan.txt
