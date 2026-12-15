@@ -82,11 +82,13 @@ def node_url(ip):
     return r["url"]
 
 def ensure_album(ip, name):
+    # bunkr truncates album names to 70 chars on save: compare/create on the truncated form
+    tname = name[:70]
     albs = api_get(ip, "api/albums").get("albums") or []
     for a in albs:
-        if a.get("name") == name:
+        if a.get("name") in (name, tname):
             return a["id"], a.get("identifier")
-    r = api_post_json(ip, "api/albums", {"name": name})
+    r = api_post_json(ip, "api/albums", {"name": tname})
     if not r.get("success"):
         raise RuntimeError(f"album create failed: {r}")
     for a in (api_get(ip, "api/albums").get("albums") or []):
