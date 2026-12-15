@@ -1,5 +1,6 @@
 name: ziptest
-on: workflow_dispatch
+on:
+  workflow_dispatch:
 jobs:
   t:
     runs-on: ubuntu-latest
