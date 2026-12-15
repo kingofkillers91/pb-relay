@@ -1,0 +1,81 @@
+name: relay-split
+on:
+  workflow_dispatch:
+    inputs:
+      key:
+        description: "pixeldrain key"
+        required: true
+      routes:
+        description: "PBS_ROUTES"
+        default: "zip"
+permissions:
+  contents: write
+jobs:
+  split:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: deps
+        run: |
+          pip install --quiet requests
+          df -h / /mnt | sed -n 1,6p
+      - name: split and upload
+        env:
+          BUNKR_TOKEN: ${{ secrets.BUNKR_TOKEN }}
+          KEY: ${{ inputs.key }}
+          ROUTES: ${{ inputs.routes }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -x
+          mkdir -p /mnt/pbstage/split_$KEY "$HOME/.hermes/secrets"
+          export PBS_STAGE=/mnt/pbstage/split_$KEY
+          export PBS_MAP=/tmp/map.json
+          export PBS_EVENTS=/tmp/events.log
+          export PBS_PLAN=/tmp/plan.txt
+          export PBS_ONLY=$KEY
+          export PBS_ROUTES=$ROUTES
+          export PYTHONPATH=$PWD
+          export PB_EVENTS_LOG=/tmp/pb_events.log
+          python3 -c "import json,os; json.dump({'token': os.environ['BUNKR_TOKEN']}, open(os.path.expanduser('~/.hermes/secrets/bunkr.json'),'w'))"
+          chmod 600 "$HOME/.hermes/secrets/bunkr.json"
+          curl -s --max-time 90 "https://raw.githubusercontent.com/kingofkillers91/pb-relay-b/main/plans/manifest.csv" -o /tmp/manifest.csv
+          python3 - <<'EOF'
+          import csv, os
+          key = os.environ["KEY"]
+          for row in csv.DictReader(open("/tmp/manifest.csv")):
+              k = (row.get("link") or "").rstrip("/").rsplit("/", 1)[-1]
+              if k == key:
+                  line = f"{key}|{int(row['size'])}|{row['name']}\n"
+                  open("/tmp/plan.txt", "w").write(line)
+                  print("PLAN", line.strip()[:160])
+                  break
+          else:
+              raise SystemExit("key not found in manifest")
+          EOF
+          curl -s -f --max-time 90 "https://raw.githubusercontent.com/kingofkillers91/pb-relay/main/maps/split_seed.json" -o /tmp/map.json || echo '{}' > /tmp/map.json
+          python3 -u split/pb_bunkr_split.py
+          rc=$?
+          echo "worker rc=$rc"
+          tail -5 /tmp/events.log || true
+          python3 - <<'EOF'
+          import base64, json, os, requests
+          key = os.environ["KEY"]; tok = os.environ["GH_TOKEN"]; repo = os.environ["GITHUB_REPOSITORY"]
+          try:
+              m = json.load(open("/tmp/map.json"))
+          except Exception:
+              m = {}
+          body = json.dumps({"key": key, "entry": m.get(key)}, indent=1)
+          path = f"maps/split/{key}.json"
+          url = f"https://api.github.com/repos/{repo}/contents/{path}"
+          h = {"Authorization": f"Bearer {tok}"}
+          r = requests.get(url, headers=h, timeout=30)
+          payload = {"message": f"split map {key}", "content": base64.b64encode(body.encode()).decode(), "branch": "main"}
+          if r.status_code == 200:
+              payload["sha"] = r.json()["sha"]
+          r = requests.put(url, headers=h, json=payload, timeout=30)
+          print("map publish", r.status_code)
+          EOF
